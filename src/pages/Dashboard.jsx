@@ -25,7 +25,8 @@ import {
   Mail,
   Calendar,
   Phone,
-  Loader2
+  Loader2,
+  RotateCcw
 } from "lucide-react";
 
 // --- DADOS MOCKADOS INICIAIS ---
@@ -140,16 +141,24 @@ export default function Dashboard() {
   const [recentEvents, setRecentEvents] = useState(historyEvents);
   const [rfidRealtimeStatus, setRfidRealtimeStatus] = useState(supabase ? "connecting" : "not-configured");
   const [updatedComponentId, setUpdatedComponentId] = useState(null);
+  const [resettingComponentId, setResettingComponentId] = useState(null);
+  const [isResettingAllComponents, setIsResettingAllComponents] = useState(false);
   const componentFlashTimeout = useRef(null);
 
   const currentLocoDbId = String(currentLoco.supabaseId || currentLoco.id);
+  const currentLocoDbIds = [currentLocoDbId, currentLoco.code, currentLoco.id]
+    .filter(Boolean)
+    .map(String);
   const currentComponents = components
     .filter((component) => (
       component.locomotive_id == null ||
-      String(component.locomotive_id) === currentLocoDbId ||
-      String(component.locomotive_id) === String(currentLoco.code || currentLoco.id)
+      currentLocoDbIds.includes(String(component.locomotive_id))
     ))
     .map((component) => mapComponentForDisplay(component, currentLoco.id));
+  const currentLocoComponentIds = components
+    .filter((component) => component.locomotive_id != null && currentLocoDbIds.includes(String(component.locomotive_id)))
+    .map((component) => component.id)
+    .filter(Boolean);
   const attentionCount = currentComponents.filter((component) => component.status === "Atenção programada").length;
   const criticalCount = currentComponents.filter((component) => component.status === "Intervenção crítica").length;
   const normalCount = currentComponents.length - attentionCount - criticalCount;
@@ -430,6 +439,79 @@ export default function Dashboard() {
 
   const handleStatusChange = (id, newStatus) => {
     setOrders(orders.map((o) => (o.id === id ? { ...o, status: newStatus } : o)));
+  };
+
+  const handleResetComponentKm = async (component) => {
+    if (!window.confirm(`Deseja zerar a quilometragem de "${component.name}"?`)) return;
+    if (!supabase) {
+      window.alert("Supabase não está configurado. A quilometragem não foi alterada.");
+      return;
+    }
+
+    setResettingComponentId(component.id);
+    try {
+      const { data, error } = await supabase
+        .from("components")
+        .update({ km_since_install: 0, status: "Normal" })
+        .eq("id", component.id)
+        .select("id")
+        .single();
+
+      if (error) {
+        console.error("Erro ao zerar a quilometragem do componente no Supabase:", error);
+        window.alert(`Não foi possível zerar a quilometragem: ${error.message}`);
+        return;
+      }
+
+      setComponents((current) => current.map((item) => (
+        item.id === data.id ? { ...item, km_since_install: 0, wear_km: 0, status: "Normal" } : item
+      )));
+      setUpdatedComponentId(data.id);
+      window.clearTimeout(componentFlashTimeout.current);
+      componentFlashTimeout.current = window.setTimeout(() => setUpdatedComponentId(null), 1000);
+    } catch (error) {
+      console.error("Falha ao zerar a quilometragem do componente:", error);
+      window.alert(`Não foi possível zerar a quilometragem: ${error.message || error}`);
+    } finally {
+      setResettingComponentId(null);
+    }
+  };
+
+  const handleResetAllComponentKm = async () => {
+    if (!currentLocoComponentIds.length) {
+      window.alert("Não há componentes vinculados à locomotiva selecionada.");
+      return;
+    }
+    if (!window.confirm(`Deseja zerar a quilometragem de todas as peças da locomotiva ${currentLoco.id}?`)) return;
+    if (!supabase) {
+      window.alert("Supabase não está configurado. As quilometragens não foram alteradas.");
+      return;
+    }
+
+    setIsResettingAllComponents(true);
+    try {
+      const { data, error } = await supabase
+        .from("components")
+        .update({ km_since_install: 0, status: "Normal" })
+        .in("id", currentLocoComponentIds)
+        .select("id");
+
+      if (error) {
+        console.error("Erro ao zerar a quilometragem dos componentes no Supabase:", error);
+        window.alert(`Não foi possível zerar as quilometragens: ${error.message}`);
+        return;
+      }
+
+      const resetIds = new Set((data || []).map((item) => item.id));
+      setComponents((current) => current.map((item) => (
+        resetIds.has(item.id) ? { ...item, km_since_install: 0, wear_km: 0, status: "Normal" } : item
+      )));
+    } catch (error) {
+      console.error("Falha ao zerar a quilometragem dos componentes:", error);
+      window.alert(`Não foi possível zerar as quilometragens: ${error.message || error}`);
+    } finally {
+      setIsResettingAllComponents(false);
+    }
   };
 
   const handleVincularComponente = async () => {
@@ -988,8 +1070,19 @@ export default function Dashboard() {
                 </div>
 
                 <div className="bg-[#0f172a] border border-slate-800 rounded-2xl overflow-hidden shadow-md">
-                  <div className="p-5 border-b border-slate-800">
+                  <div className="p-5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
                     <h3 className="font-extrabold text-white text-base">Rastreabilidade de Componentes</h3>
+                    <button
+                      type="button"
+                      onClick={handleResetAllComponentKm}
+                      disabled={isResettingAllComponents || resettingComponentId !== null || !currentLocoComponentIds.length}
+                      className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-300 transition hover:border-sky-500/50 hover:bg-sky-500/10 hover:text-sky-300 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isResettingAllComponents
+                        ? <Loader2 className="h-4 w-4 animate-spin" />
+                        : <RotateCcw className="h-4 w-4" />}
+                      {isResettingAllComponents ? "Zerando peças..." : "Zerar Todas as Peças"}
+                    </button>
                   </div>
                   <table className="w-full text-left text-sm">
                     <thead className="bg-[#0b111e] text-slate-300 uppercase text-xs font-extrabold tracking-wider border-b border-slate-800">
@@ -1000,6 +1093,7 @@ export default function Dashboard() {
                         <th className="p-4">KM Desde Instalação</th>
                         <th className="p-4">Vida Útil Restante</th>
                         <th className="p-4">Status</th>
+                        <th className="p-4">AÇÕES</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60 font-medium">
@@ -1019,6 +1113,21 @@ export default function Dashboard() {
                               {c.status === "Normal" ? <CheckCircle2 className="w-3.5 h-3.5" /> : c.status === "Atenção programada" ? <AlertTriangle className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
                               {c.status}
                             </span>
+                          </td>
+                          <td className="p-4">
+                            <button
+                              type="button"
+                              onClick={() => handleResetComponentKm(c)}
+                              disabled={isResettingAllComponents || resettingComponentId !== null}
+                              aria-label={`Zerar KM de ${c.name}`}
+                              title="Zerar KM"
+                              className="inline-flex items-center gap-2 rounded-lg border border-slate-700 px-2.5 py-2 text-xs font-semibold text-slate-400 transition hover:border-sky-500/50 hover:bg-sky-500/10 hover:text-sky-300 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {resettingComponentId === c.id
+                                ? <Loader2 className="h-4 w-4 animate-spin" />
+                                : <RotateCcw className="h-4 w-4" />}
+                              <span>Zerar KM</span>
+                            </button>
                           </td>
                         </tr>
                       ))}
